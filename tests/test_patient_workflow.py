@@ -201,6 +201,20 @@ def test_qr_url_returns_saved_prescription_pdf(doctor_client):
     assert qr_response.data.startswith(b"%PDF")
 
 
+def test_public_base_url_uses_render_external_url(monkeypatch):
+    monkeypatch.delenv("APPLICATION_BASE_URL", raising=False)
+    monkeypatch.delenv("PUBLIC_BASE_URL", raising=False)
+    monkeypatch.setenv("RENDER_EXTERNAL_URL", "https://medicine-app.onrender.com/")
+
+    with app_module.app.test_request_context(
+        "/", base_url="http://127.0.0.1:5000"
+    ):
+        assert (
+            app_module.get_public_base_url()
+            == "https://medicine-app.onrender.com"
+        )
+
+
 def test_free_text_generation_passes_dose_schedule_to_pdf(doctor_client, monkeypatch):
     client, _ = doctor_client
     patient = register_patient(client)
@@ -224,6 +238,34 @@ def test_free_text_generation_passes_dose_schedule_to_pdf(doctor_client, monkeyp
 
     assert response.status_code == 200
     assert captured["medicines"][0]["dose_schedule"] == "1-0-1-0"
+
+
+def test_generation_maps_explicit_timing_to_dose_schedule(doctor_client):
+    client, _ = doctor_client
+    patient = register_patient(client)
+
+    response = create_visit(
+        client,
+        patient["patient_id"],
+        [
+            {
+                "name": "Medicine A",
+                "dosage": "10 mg",
+                "timing": ["Morning", "Evening"],
+            },
+            {
+                "name": "Medicine B",
+                "dosage": "20 mg",
+                "dose_schedule": "0-0-0-1",
+                "timing": ["Morning"],
+            },
+        ],
+    )
+
+    assert response.status_code == 200
+    medicines = response.get_json()["medicines"]
+    assert medicines[0]["dose_schedule"] == "1-0-1-0"
+    assert medicines[1]["dose_schedule"] == "0-0-0-1"
 
 
 def test_sms_sends_google_drive_link_to_patient(doctor_client, monkeypatch):

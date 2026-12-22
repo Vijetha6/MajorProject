@@ -241,6 +241,39 @@ class PrescriptionValidationTests(unittest.TestCase):
         self.assertIn("0-0-0-1", pdf_contents)
         self.assertNotIn("Frequency: As directed", pdf_contents)
 
+    def test_pdf_table_header_and_medicine_rows_share_left_edge(self):
+        self.pdf_generator.stop()
+        positions = {}
+        original_fpdf = app_module.FPDF
+
+        class TrackingFPDF(original_fpdf):
+            def cell(self, *args, **kwargs):
+                text = args[2] if len(args) > 2 else kwargs.get("txt", "")
+                if text in {"Medicine Name", "Paracetamol"}:
+                    positions[text] = self.x
+                return super().cell(*args, **kwargs)
+
+        data = {
+            "name": "Test Patient",
+            "phone_number": "9876543210",
+            "age": "22 years",
+            "gender": "Other",
+            "patient_id": self.patient["patient_id"],
+            "visit_id": "VIS-PDF-ALIGN",
+            "doctor": "test-doctor",
+            "address": "Test address",
+            "phone": "1234567890",
+            "email": "test@example.com",
+            "clinic": "Test Clinic",
+            "medicines": [{"name": "Paracetamol", "dosage": "500 mg"}],
+        }
+        pdf_path = Path(self.output_dir.name) / "alignment-test.pdf"
+
+        with patch.object(app_module, "FPDF", TrackingFPDF):
+            app_module.generate_prescription_pdf(data, str(pdf_path))
+
+        self.assertEqual(positions["Medicine Name"], positions["Paracetamol"])
+
     def test_ai_preview_reconciles_schedule_with_source_and_filters_formulations(self):
         response_data = {
             "medicines": [

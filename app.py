@@ -465,6 +465,22 @@ def extract_timing_values(text):
             timing.append(slot)
     return timing
 
+
+def dose_schedule_from_timing(timing):
+    if not isinstance(timing, list):
+        return ""
+
+    timing_slots = {
+        str(value).strip().casefold()
+        for value in timing
+        if isinstance(value, str)
+    }
+    slot_names = ("morning", "afternoon", "evening", "bedtime")
+    if not timing_slots.intersection(slot_names):
+        return ""
+    return "-".join("1" if slot in timing_slots else "0" for slot in slot_names)
+
+
 def is_likely_medicine_name(text):
     """Check if text is likely a medicine name vs conversation/advice"""
     if not text or len(text.strip()) < 2:
@@ -1166,6 +1182,7 @@ def get_public_base_url():
     configured_url = (
         os.getenv("APPLICATION_BASE_URL")
         or os.getenv("PUBLIC_BASE_URL")
+        or os.getenv("RENDER_EXTERNAL_URL")
         or ""
     ).strip().rstrip("/")
 
@@ -1315,9 +1332,11 @@ def generate_prescription_pdf(data, filepath):
     pdf.set_fill_color(200, 220, 240)
 
     # Four-column prescription table.
+    table_x = 15
     col_w = [60, 30, 49, 41]
     headers = ['Medicine Name', 'Dosage', 'Dose M-A-E-B', 'Duration']
 
+    pdf.set_x(table_x)
     for i, h in enumerate(headers):
         pdf.cell(col_w[i], 9, h, 1, 0, 'C', 1)
     pdf.ln()
@@ -1337,7 +1356,7 @@ def generate_prescription_pdf(data, filepath):
         dur_str = str(med.get('duration', ''))
 
         row_y = pdf.get_y()
-        x_start = 15
+        x_start = table_x
         row_h = 8
         for col_idx, text in enumerate(
             (name_str, dose_str, schedule_str, dur_str)
@@ -1629,6 +1648,10 @@ def generate_prescription():
                 "instructions",
                 medicine.get("special_instructions", ""),
             )
+            if not medicine["dose_schedule"]:
+                medicine["dose_schedule"] = dose_schedule_from_timing(
+                    medicine["timing"]
+                )
 
         visit_id = f"VIS-{uuid.uuid4().hex[:16].upper()}"
         data["patient_id"] = patient_id
