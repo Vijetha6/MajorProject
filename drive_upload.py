@@ -1,6 +1,8 @@
+import json
 import logging
 import os
 import pickle
+from urllib.parse import urlparse
 
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
@@ -16,6 +18,27 @@ CREDENTIALS_PATH = os.path.join(BASE_DIR, "credentials.json")
 TOKEN_PATH = os.path.join(BASE_DIR, "token.pickle")
 
 
+def _load_credentials_from_environment():
+    token_json = os.getenv("GOOGLE_DRIVE_TOKEN_JSON", "").strip()
+    if not token_json:
+        return None
+
+    try:
+        token_data = json.loads(token_json)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError("GOOGLE_DRIVE_TOKEN_JSON must contain valid JSON.") from exc
+
+    if not isinstance(token_data, dict):
+        raise RuntimeError("GOOGLE_DRIVE_TOKEN_JSON must contain a JSON object.")
+
+    try:
+        return Credentials.from_authorized_user_info(token_data, SCOPES)
+    except (KeyError, ValueError) as exc:
+        raise RuntimeError(
+            "GOOGLE_DRIVE_TOKEN_JSON is missing valid Google OAuth credentials."
+        ) from exc
+
+
 def _resolve_project_path(filepath):
     if not filepath:
         raise ValueError("A PDF file path is required for Google Drive upload.")
@@ -25,12 +48,9 @@ def _resolve_project_path(filepath):
 
 
 def get_drive_service():
-    if not os.path.exists(CREDENTIALS_PATH):
-        raise FileNotFoundError("Google Drive credentials.json not found.")
+    creds = _load_credentials_from_environment()
 
-    creds = None
-
-    if os.path.exists(TOKEN_PATH):
+    if creds is None and os.path.exists(TOKEN_PATH):
         try:
             with open(TOKEN_PATH, "rb") as token_file:
                 creds = pickle.load(token_file)
@@ -47,13 +67,28 @@ def get_drive_service():
         try:
             creds.refresh(Request())
             logger.info("✓ Google Drive token refreshed successfully")
-            with open(TOKEN_PATH, "wb") as token_file:
-                pickle.dump(creds, token_file)
+            if os.path.exists(TOKEN_PATH):
+                with open(TOKEN_PATH, "wb") as token_file:
+                    pickle.dump(creds, token_file)
             logger.info("✓ Google Drive authentication successful")
             return build("drive", "v3", credentials=creds)
         except Exception as exc:
+            if os.getenv("RENDER_EXTERNAL_URL"):
+                raise RuntimeError(
+                    "Google Drive OAuth refresh failed. Update "
+                    "GOOGLE_DRIVE_TOKEN_JSON in the Render environment."
+                ) from exc
             logger.warning("Token refresh failed; starting OAuth flow. Error: %s", exc)
             creds = None
+
+    if os.getenv("RENDER_EXTERNAL_URL"):
+        raise RuntimeError(
+            "Google Drive is not configured for Render. Set "
+            "GOOGLE_DRIVE_TOKEN_JSON to an authorized-user OAuth token."
+        )
+
+    if not os.path.exists(CREDENTIALS_PATH):
+        raise FileNotFoundError("Google Drive credentials.json not found.")
 
     flow = InstalledAppFlow.from_client_secrets_file(CREDENTIALS_PATH, SCOPES)
     creds = flow.run_local_server(port=0)
@@ -65,7 +100,7 @@ def get_drive_service():
     return build("drive", "v3", credentials=creds)
 
 
-def upload_pdf_to_drive(filepath):
+def upload_pdf_to_drive(filepath, existing_drive_url=None):
     resolved_path = _resolve_project_path(filepath)
 
     if not os.path.exists(resolved_path):
@@ -88,6 +123,23 @@ def upload_pdf_to_drive(filepath):
         mimetype="application/pdf",
         resumable=True
     )
+
+    if existing_drive_url:
+        path_parts = urlparse(existing_drive_url).path.strip("/").split("/")
+        if (
+            len(path_parts) != 4
+            or path_parts[0] != "file"
+            or path_parts[1] != "d"
+            or path_parts[3] != "view"
+        ):
+            raise ValueError("A valid Google Drive file URL is required for update.")
+
+        service.files().update(
+            fileId=path_parts[2],
+            media_body=media,
+        ).execute()
+        logger.info("Updated Google Drive PDF: %s", existing_drive_url)
+        return existing_drive_url
 
     uploaded_file = service.files().create(
         body=file_metadata,

@@ -1709,35 +1709,38 @@ def generate_prescription():
                 os.remove(filepath)
             raise
 
-        # ── Keep local download available when Google Drive is not configured ─
+        # ── Publish the PDF and point its QR code at the durable Drive copy ──
+        public_qr_url = data["qr_url"]
         drive_url = None
         try:
             drive_url = upload_pdf_to_drive(filepath)
+            if drive_url:
+                data["qr_url"] = drive_url
+                generate_prescription_pdf(data, filepath)
+                upload_pdf_to_drive(filepath, existing_drive_url=drive_url)
         except Exception as exc:
             logger.warning("Google Drive upload skipped for %s: %s", filepath, exc)
+            if drive_url is None:
+                data["qr_url"] = public_qr_url
 
         # ── Send SMS ─────────────────────────────────────────────────────────
         sms_sent = False
         sms_error = None
         if not data.get("name") or not data.get("phone_number"):
             sms_error = "No patient phone number is available; prescription was saved without SMS."
-        elif not drive_url:
-            sms_error = (
-                "Prescription was saved, but its Google Drive link is unavailable, "
-                "so the SMS was not sent."
-            )
         else:
             try:
+                patient_link = drive_url or data["qr_url"]
                 send_sms(
                     patient_name=data["name"],
                     phone_number=data["phone_number"],
-                    download_url=drive_url,
+                    download_url=patient_link,
                 )
                 sms_sent = True
             except Exception:
                 logger.exception("SMS send failed for visit %s", visit_id)
                 sms_error = (
-                    "Prescription was uploaded, but SMS could not be sent. "
+                    "Prescription was saved, but SMS could not be sent. "
                     "Check the Twilio settings and patient phone number."
                 )
 

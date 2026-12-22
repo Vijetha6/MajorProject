@@ -23,7 +23,11 @@ def doctor_client(tmp_path, monkeypatch):
         Path(filepath).write_bytes(b"%PDF-1.4 test prescription")
 
     monkeypatch.setattr(app_module, "generate_prescription_pdf", write_test_pdf)
-    monkeypatch.setattr(app_module, "upload_pdf_to_drive", lambda filepath: None)
+    monkeypatch.setattr(
+        app_module,
+        "upload_pdf_to_drive",
+        lambda filepath, existing_drive_url=None: None,
+    )
     monkeypatch.setattr(app_module, "send_sms", lambda **kwargs: None)
 
     client = app_module.app.test_client()
@@ -273,7 +277,19 @@ def test_sms_sends_google_drive_link_to_patient(doctor_client, monkeypatch):
     patient = register_patient(client, name="SMS Patient", mobile="9876500010")
     drive_url = "https://drive.google.com/file/d/test-file/view"
     sent_messages = []
-    monkeypatch.setattr(app_module, "upload_pdf_to_drive", lambda filepath: drive_url)
+    upload_calls = []
+    generated_qr_urls = []
+
+    def upload_pdf(filepath, existing_drive_url=None):
+        upload_calls.append(existing_drive_url)
+        return drive_url
+
+    def generate_pdf(data, filepath):
+        generated_qr_urls.append(data["qr_url"])
+        Path(filepath).write_bytes(b"%PDF-1.4 test prescription")
+
+    monkeypatch.setattr(app_module, "upload_pdf_to_drive", upload_pdf)
+    monkeypatch.setattr(app_module, "generate_prescription_pdf", generate_pdf)
     monkeypatch.setattr(
         app_module,
         "send_sms",
@@ -289,6 +305,9 @@ def test_sms_sends_google_drive_link_to_patient(doctor_client, monkeypatch):
     response_data = response.get_json()
 
     assert response_data["drive_url"] == drive_url
+    assert response_data["qr_url"] == drive_url
+    assert generated_qr_urls[-1] == drive_url
+    assert upload_calls == [None, drive_url]
     assert sent_messages[0]["download_url"] == drive_url
     assert response_data["sms_sent"] is True
     assert response_data["sms_error"] is None
@@ -303,7 +322,9 @@ def test_sms_failure_is_reported_without_losing_saved_prescription(
     monkeypatch.setattr(
         app_module,
         "upload_pdf_to_drive",
-        lambda filepath: "https://drive.google.com/file/d/test-file/view",
+        lambda filepath, existing_drive_url=None: (
+            "https://drive.google.com/file/d/test-file/view"
+        ),
     )
 
     def fail_to_send_sms(**kwargs):
@@ -325,7 +346,7 @@ def test_sms_failure_is_reported_without_losing_saved_prescription(
     assert len(history) == 1
 
 
-def test_sms_is_not_sent_when_drive_upload_fails(doctor_client, monkeypatch):
+def test_sms_uses_qr_link_when_drive_upload_fails(doctor_client, monkeypatch):
     client, _ = doctor_client
     patient = register_patient(client)
     sent_messages = []
@@ -338,9 +359,11 @@ def test_sms_is_not_sent_when_drive_upload_fails(doctor_client, monkeypatch):
     )
 
     assert response.status_code == 200
-    assert response.get_json()["sms_sent"] is False
-    assert "Google Drive link is unavailable" in response.get_json()["sms_error"]
-    assert sent_messages == []
+    response_data = response.get_json()
+    assert response_data["sms_sent"] is True
+    assert response_data["sms_error"] is None
+    assert response_data["drive_url"] is None
+    assert sent_messages[0]["download_url"] == response_data["qr_url"]
 
 
 def test_sms_uses_configured_twilio_sender_and_includes_drive_link(monkeypatch):
