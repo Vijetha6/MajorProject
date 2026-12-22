@@ -40,9 +40,6 @@ from database import (
     update_training_image,
 )
 import cv2
-import numpy as np
-import pandas as pd
-import matplotlib.pyplot as plt
 import pytesseract
 # EasyOCR is initialized later, after environment variables are loaded.
 reader = None
@@ -189,8 +186,14 @@ TRAINING_IMAGES_FOLDER = os.path.join(
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 os.makedirs(GENERATED_FOLDER, exist_ok=True)
 
-# Initialize EasyOCR only when enabled.
-if os.getenv("ENABLE_EASYOCR", "true").lower() == "true":
+def should_enable_easyocr():
+    configured_value = os.getenv("ENABLE_EASYOCR")
+    if configured_value is not None:
+        return configured_value.strip().lower() in {"1", "true", "yes", "on"}
+    return not bool(os.getenv("RENDER_EXTERNAL_URL"))
+
+
+if should_enable_easyocr():
     try:
         import easyocr
         reader = easyocr.Reader(['en'], gpu=False)
@@ -1728,6 +1731,11 @@ def generate_prescription():
         sms_error = None
         if not data.get("name") or not data.get("phone_number"):
             sms_error = "No patient phone number is available; prescription was saved without SMS."
+        elif not drive_url and os.getenv("RENDER_EXTERNAL_URL"):
+            sms_error = (
+                "Prescription was saved, but SMS was not sent because Google Drive "
+                "upload failed. The local Render link may not remain available."
+            )
         else:
             try:
                 patient_link = drive_url or data["qr_url"]
@@ -3117,12 +3125,24 @@ def extract_expiry_with_rotations(image):
         ("270", cv2.rotate(image, cv2.ROTATE_90_COUNTERCLOCKWISE))
     ]
 
+    if reader is None:
+        for angle, rotated_image in rotations:
+            try:
+                text = pytesseract.image_to_string(
+                    preprocess_for_ocr(rotated_image),
+                    config="--oem 3 --psm 11",
+                ).strip()
+                expiry = clean_expiry_v2(text)
+                if expiry != "NOT FOUND":
+                    return expiry, angle, text
+            except Exception as e:
+                logger.debug("Tesseract expiry rotation %s error: %s", angle, e)
+        logger.info("Expiry date not identified")
+        return "NOT FOUND", None, ""
+
     candidates = []
 
     for angle, rotated_image in rotations:
-        if reader is None:
-            continue
-
         try:
             results = reader.readtext(
                 rotated_image,

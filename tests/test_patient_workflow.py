@@ -350,6 +350,7 @@ def test_sms_uses_qr_link_when_drive_upload_fails(doctor_client, monkeypatch):
     client, _ = doctor_client
     patient = register_patient(client)
     sent_messages = []
+    monkeypatch.delenv("RENDER_EXTERNAL_URL", raising=False)
     monkeypatch.setattr(app_module, "send_sms", lambda **kwargs: sent_messages.append(kwargs))
 
     response = create_visit(
@@ -364,6 +365,33 @@ def test_sms_uses_qr_link_when_drive_upload_fails(doctor_client, monkeypatch):
     assert response_data["sms_error"] is None
     assert response_data["drive_url"] is None
     assert sent_messages[0]["download_url"] == response_data["qr_url"]
+
+
+def test_sms_is_not_sent_with_temporary_render_link_when_drive_upload_fails(
+    doctor_client,
+    monkeypatch,
+):
+    client, _ = doctor_client
+    patient = register_patient(client)
+    sent_messages = []
+    monkeypatch.setenv("RENDER_EXTERNAL_URL", "https://medicine-app-demo.onrender.com")
+    monkeypatch.setattr(
+        app_module,
+        "send_sms",
+        lambda **kwargs: sent_messages.append(kwargs),
+    )
+
+    response = create_visit(
+        client,
+        patient["patient_id"],
+        [{"name": "Medicine SMS", "dosage": "10 mg"}],
+    )
+
+    assert response.status_code == 200
+    response_data = response.get_json()
+    assert response_data["sms_sent"] is False
+    assert "Google Drive upload failed" in response_data["sms_error"]
+    assert sent_messages == []
 
 
 def test_sms_uses_configured_twilio_sender_and_includes_drive_link(monkeypatch):

@@ -1,0 +1,14 @@
+.git
+.env
+.env.*
+!.env.example
+credentials.json
+firebase_key.json
+token.pickle
+*.db
+generated/
+uploads/
+training_data/
+instance/
+__pycache__/
+*.py[cod]
